@@ -1,28 +1,45 @@
+@using Microsoft.AspNetCore.Components
 @using Microsoft.AspNetCore.Components.Web
+@using Microsoft.JSInterop
 @using DagestanRoguelike.Game
+@inject IJSRuntime JS
 
-<div class="game-shell">
+<div class="game-shell @_shellAnim">
     @if (Game.Screen == GameScreen.Title)
     {
-        <div class="card center hero">
-            <div class="big-icon">🏔️</div>
-            <h1>ТРОПА ГОР</h1>
-            <p class="subtitle">Пошаговый рогалик по дорогам Дагестана</p>
-            <p class="desc">
-                Пройди путь от древней крепости Нарын-Кала через Сулакский каньон
-                и туманный Гамсутль до самой вершины Шалбуздага.
-            </p>
-            <button class="btn primary full" @onclick="Game.StartNewRun">Начать поход</button>
+        <div class="title-card">
+            <div class="title-scene">
+                @((MarkupString)RegionArt.GetSceneSvg(5))
+                <div class="title-overlay">
+                    <div class="crest">⚔️</div>
+                    <h1>ТРОПА ГОР</h1>
+                    <p class="subtitle">Пошаговый рогалик по дорогам Дагестана</p>
+                </div>
+            </div>
+            <div class="title-body">
+                <p class="desc">
+                    Пройди путь от древних стен Нарын-Калы через бирюзовый Сулакский каньон
+                    и туманный Гамсутль до самой вершины Шалбуздага.
+                </p>
+                <button class="btn primary full" @onclick="() => RunAsync(Game.StartNewRun)">
+                    Начать поход ➡️
+                </button>
+            </div>
         </div>
     }
     else
     {
-        <div class="top-bar">
-            <div class="region">📍 @Game.RegionName <span>(@Game.Stage/@Game.MaxStage)</span></div>
+        <div class="top-bar ornament-bg">
+            <div class="region-row">
+                <div class="region">📍 @Game.RegionName.ToUpper() <span>• Этап @Game.Stage/@Game.MaxStage</span></div>
+                <button class="mute-btn" @onclick="ToggleMuteAsync" title="Звук">
+                    @(_muted ? "🔇" : "🔊")
+                </button>
+            </div>
             <div class="stats-row">
-                <span class="pill hp">❤️ @Game.PlayerHp/@Game.PlayerMaxHp</span>
+                <span class="pill hp">❤️ @Game.PlayerHp / @Game.PlayerMaxHp</span>
                 <span class="pill silver">🪙 @Game.Silver</span>
-                <span class="pill atk">⚔️ +@Game.AttackBonus</span>
+                <span class="pill atk">⚔️ +@Game.TotalAttackBonus</span>
                 <span class="pill def">🛡️ +@Game.DefenseBonus</span>
             </div>
             @if (Game.Relics.Count > 0)
@@ -38,10 +55,15 @@
 
         @if (Game.Screen == GameScreen.MapChoice)
         {
+            <div class="mini-banner">
+                @((MarkupString)RegionArt.GetSceneSvg(Game.Stage))
+                <div class="mini-banner-label">@Game.RegionName</div>
+            </div>
+
             <div class="card">
                 <h2>Выбери путь дальше</h2>
                 <div class="bag-row">
-                    <button class="btn small" disabled="@(Game.KhinkalCount == 0 || Game.PlayerHp >= Game.PlayerMaxHp)" @onclick="Game.UseKhinkal">
+                    <button class="btn small" disabled="@(Game.KhinkalCount == 0 || Game.PlayerHp >= Game.PlayerMaxHp)" @onclick="() => RunAsync(Game.UseKhinkal)">
                         🍲 Хинкал (@Game.KhinkalCount)
                     </button>
                     <span class="muted">🍵 Чай в бою: @Game.TeaCount</span>
@@ -49,7 +71,7 @@
                 <div class="stack">
                     @foreach (var opt in Game.PathOptions)
                     {
-                        <button class="path-card" @onclick="() => Game.ChoosePath(opt)">
+                        <button class="path-card" @onclick="() => RunAsync(() => Game.ChoosePath(opt))">
                             <div class="path-icon">@opt.Icon</div>
                             <div>
                                 <div class="path-title">@opt.Title</div>
@@ -63,67 +85,143 @@
         else if (Game.Screen == GameScreen.Combat && Game.CurrentEnemy is not null)
         {
             var enemy = Game.CurrentEnemy;
-            <div class="card enemy-card">
-                <div class="enemy-head">
-                    <div class="enemy-icon">@enemy.Icon</div>
-                    <div class="enemy-info">
-                        <div class="enemy-name">@enemy.Name</div>
-                        <div class="muted">@enemy.Title</div>
+            <div class="battle-stage">
+                @((MarkupString)RegionArt.GetSceneSvg(Game.Stage))
+                <div class="stage-vignette"></div>
+
+                <!-- Шапка врага прямо поверх гор -->
+                <div class="enemy-hud">
+                    <div class="enemy-title-row">
+                        <span class="enemy-name">@enemy.Name.ToUpper()</span>
+                        <span class="enemy-sub">@enemy.Title</span>
                     </div>
-                    <div class="intent">
-                        @if (enemy.Stunned)
+                    <div class="hp-bar-bg">
+                        <div class="hp-bar-fill" style="width:@(Math.Clamp(enemy.Hp * 100 / Math.Max(1, enemy.MaxHp), 0, 100))%"></div>
+                        <span class="hp-bar-text">❤️ @enemy.Hp / @enemy.MaxHp</span>
+                    </div>
+                    <div class="enemy-badges">
+                        @if (enemy.Block > 0)
                         {
-                            <span>💫 Оглушён</span>
+                            <span class="badge block-badge">🛡️ @enemy.Block Блок</span>
                         }
-                        else if (enemy.IntentType == EnemyIntentType.Attack)
+                        @if (!Game.CombatWon)
                         {
-                            <span>⚔️ Удар @enemy.IntentValue</span>
-                        }
-                        else if (enemy.IntentType == EnemyIntentType.HeavyAttack)
-                        {
-                            <span class="danger">🔥 Мощный @enemy.IntentValue</span>
-                        }
-                        else if (enemy.IntentType == EnemyIntentType.Defend)
-                        {
-                            <span>🛡️ Блок +@enemy.IntentValue</span>
-                        }
-                        else
-                        {
-                            <span>💪 Ярость +@enemy.IntentValue</span>
+                            <span class="badge intent-badge @(enemy.IntentType == EnemyIntentType.HeavyAttack ? "heavy" : "")">
+                                @if (enemy.Stunned)
+                                {
+                                    @:💫 Оглушён
+                                }
+                                else if (enemy.IntentType == EnemyIntentType.Attack)
+                                {
+                                    @:⚔️ Удар: @enemy.IntentValue
+                                }
+                                else if (enemy.IntentType == EnemyIntentType.HeavyAttack)
+                                {
+                                    @:🔥 Мощный удар: @enemy.IntentValue
+                                }
+                                else if (enemy.IntentType == EnemyIntentType.Defend)
+                                {
+                                    @:🛡️ Защита: +@enemy.IntentValue
+                                }
+                                else
+                                {
+                                    @:💪 Ярость: +@enemy.IntentValue
+                                }
+                            </span>
                         }
                     </div>
                 </div>
-                <div class="hp-bar-bg">
-                    <div class="hp-bar-fill" style="width:@(Math.Clamp(enemy.Hp * 100 / Math.Max(1, enemy.MaxHp), 0, 100))%"></div>
-                </div>
-                <div class="enemy-nums">
-                    <span>❤️ @enemy.Hp / @enemy.MaxHp</span>
-                    @if (enemy.Block > 0)
+
+                <!-- Аватар врага + анимации удара -->
+                <div class="enemy-sprite-wrap @(Game.CombatWon ? "enemy-dead" : "enemy-idle") @_enemyAnim">
+                    <div class="enemy-shadow"></div>
+                    <div class="enemy-emoji">@enemy.Icon</div>
+                    @if (enemy.Stunned && !Game.CombatWon)
                     {
-                        <span>🛡️ Блок: @enemy.Block</span>
+                        <div class="stun-stars">💫</div>
                     }
                 </div>
+
+                <!-- SVG-эффекты удара / крита / ударной волны -->
+                @if (!string.IsNullOrEmpty(_fxOverlay))
+                {
+                    <div @key="_fxKey" class="fx-layer @_fxOverlay">
+                        @if (_fxOverlay is "fx-slash" or "fx-crit")
+                        {
+                            <svg viewBox="0 0 200 200" class="fx-svg">
+                                <path class="slash-path" d="M25 165 Q105 90 178 26" fill="none" stroke="@(_fxOverlay == "fx-crit" ? "#ffdd57" : "#ffffff")" stroke-width="@(_fxOverlay == "fx-crit" ? "11" : "7")" stroke-linecap="round"/>
+                                @if (_fxOverlay == "fx-crit")
+                                {
+                                    <path class="slash-path second" d="M35 35 Q100 105 170 165" fill="none" stroke="#ff6b35" stroke-width="8" stroke-linecap="round"/>
+                                }
+                            </svg>
+                        }
+                        else if (_fxOverlay == "fx-slam")
+                        {
+                            <svg viewBox="0 0 200 200" class="fx-svg">
+                                <circle class="slam-ring" cx="100" cy="105" r="22" fill="none" stroke="#f59e0b" stroke-width="8"/>
+                                <circle class="slam-ring second" cx="100" cy="105" r="14" fill="none" stroke="#fde68a" stroke-width="4"/>
+                            </svg>
+                        }
+                    </div>
+                }
+
+                <!-- Всплывающие цифры урона на враге -->
+                @foreach (var pop in _popups.Where(p => p.Target == EffectTarget.Enemy))
+                {
+                    <div @key="pop.Id" class="float-pop enemy-pop @pop.CssClass">@pop.Text</div>
+                }
+
+                <!-- Плашка победы поверх сцены -->
+                @if (Game.CombatWon)
+                {
+                    <div class="victory-banner">
+                        <div class="victory-title">🏆 ВРАГ ПОВЕРЖЕН!</div>
+                        <div class="victory-loot">@Game.VictorySummary</div>
+                        <button class="btn primary full" @onclick="() => RunAsync(Game.ClaimCombatReward)">
+                            Забрать награду и идти дальше ➡️
+                        </button>
+                    </div>
+                }
             </div>
 
-            <div class="combat-status">
-                <span>⚡ Выносливость: <b>@Game.Energy/@Game.MaxEnergy</b></span>
-                <span>🛡️ Твоя броня: <b>@Game.PlayerBlock</b></span>
+            <!-- Панель выносливости и брони игрока -->
+            <div class="combat-status ornament-bg @_playerStatusAnim">
+                <div class="energy-wrap">
+                    <span>⚡ @Game.Energy/@Game.MaxEnergy</span>
+                    <div class="orbs">
+                        @for (int i = 0; i < Math.Max(Game.MaxEnergy, Game.Energy); i++)
+                        {
+                            <span class="orb @(i < Game.Energy ? "on" : "")"></span>
+                        }
+                    </div>
+                </div>
+                <div class="armor-wrap">🛡️ БРОНЯ: <b>@Game.PlayerBlock</b></div>
+
+                @foreach (var pop in _popups.Where(p => p.Target == EffectTarget.Player))
+                {
+                    <div @key="pop.Id" class="float-pop player-pop @pop.CssClass">@pop.Text</div>
+                }
             </div>
 
-            <div class="bag-row">
-                <button class="btn small" disabled="@(Game.KhinkalCount == 0 || Game.PlayerHp >= Game.PlayerMaxHp)" @onclick="Game.UseKhinkal">
+            <!-- Припасы -->
+            <div class="two-col">
+                <button class="btn small" disabled="@(Game.CombatWon || Game.KhinkalCount == 0 || Game.PlayerHp >= Game.PlayerMaxHp)" @onclick="() => RunAsync(Game.UseKhinkal)">
                     🍲 Хинкал (@Game.KhinkalCount)
                 </button>
-                <button class="btn small" disabled="@(Game.TeaCount == 0)" @onclick="Game.UseTea">
+                <button class="btn small" disabled="@(Game.CombatWon || Game.TeaCount == 0)" @onclick="() => RunAsync(Game.UseTea)">
                     🍵 Чай +2⚡ (@Game.TeaCount)
                 </button>
             </div>
 
+            <!-- Приёмы (сетка 2x2 + 5-й на всю ширину) -->
             <div class="skills-grid">
-                @foreach (var skill in Game.Skills)
+                @for (int idx = 0; idx < Game.Skills.Count; idx++)
                 {
-                    bool disabled = Game.Energy < skill.Cost || skill.CurrentCooldown > 0;
-                    <button class="skill-btn" disabled="@disabled" @onclick="() => Game.UseSkill(skill)">
+                    var skill = Game.Skills[idx];
+                    bool disabled = Game.CombatWon || _busy || Game.Energy < skill.Cost || skill.CurrentCooldown > 0;
+                    bool spanFull = idx == Game.Skills.Count - 1 && Game.Skills.Count % 2 == 1;
+                    <button class="skill-btn @(spanFull ? "span-2" : "")" disabled="@disabled" @onclick="() => RunAsync(() => Game.UseSkill(skill))">
                         <div class="skill-top">
                             <span>@skill.Icon @skill.Name</span>
                             <span class="cost">⚡@skill.Cost</span>
@@ -131,18 +229,20 @@
                         <div class="skill-desc">
                             @if (skill.CurrentCooldown > 0)
                             {
-                                <span class="cd">Перезарядка: @skill.CurrentCooldown ход(а)</span>
+                                <span class="cd">КД: @skill.CurrentCooldown ход(а)</span>
                             }
                             else
                             {
-                                @skill.Description
+                                @Game.GetSkillDescription(skill)
                             }
                         </div>
                     </button>
                 }
             </div>
 
-            <button class="btn end-turn full" @onclick="Game.EndTurn">Завершить ход ➡️</button>
+            <button class="btn primary full end-turn" disabled="@(Game.CombatWon || _busy)" @onclick="() => RunAsync(Game.EndTurn)">
+                ЗАВЕРШИТЬ ХОД ➡️
+            </button>
 
             <div class="log-box">
                 @foreach (var line in Game.Log)
@@ -153,13 +253,16 @@
         }
         else if (Game.Screen == GameScreen.Camp)
         {
+            <div class="mini-banner">
+                @((MarkupString)RegionArt.GetSceneSvg(Game.Stage))
+                <div class="mini-banner-label">🏕️ Привал в горном ауле</div>
+            </div>
             <div class="card">
-                <h2>🏕️ Привал в горном ауле</h2>
-                <p class="desc">В сакле трещит очаг. Выбери, как провести ночь перед новым переходом:</p>
+                <p class="desc">В каменной сакле трещит очаг. Как проведёшь ночь перед переходом?</p>
                 <div class="stack">
-                    <button class="btn primary full" @onclick="Game.CampRest">🛌 Отдохнуть (+40% HP)</button>
-                    <button class="btn full" @onclick="Game.CampSharpen">🔥 Заточить кинжал (+2 к атаке навсегда)</button>
-                    <button class="btn full" @onclick="Game.CampBrewTea">🍲 Собрать провизию (+1 Хинкал и +1 Чай)</button>
+                    <button class="btn primary full" @onclick="() => RunAsync(Game.CampRest)">🛌 Отдохнуть (+40% HP)</button>
+                    <button class="btn full" @onclick="() => RunAsync(Game.CampSharpen)">🔥 Заточить клинок (+2 к атаке навсегда)</button>
+                    <button class="btn full" @onclick="() => RunAsync(Game.CampBrewTea)">🍲 Собрать провизию (+1 Хинкал и +1 Чай)</button>
                 </div>
             </div>
         }
@@ -171,7 +274,7 @@
                 <div class="stack">
                     @foreach (var item in Game.ShopItems)
                     {
-                        <button class="path-card" disabled="@(item.Sold || Game.Silver < item.Price)" @onclick="() => Game.BuyShopItem(item)">
+                        <button class="path-card" disabled="@(item.Sold || Game.Silver < item.Price)" @onclick="() => RunAsync(() => Game.BuyShopItem(item))">
                             <div class="path-icon">@item.Icon</div>
                             <div style="flex:1">
                                 <div class="path-title">@item.Name</div>
@@ -181,37 +284,47 @@
                         </button>
                     }
                 </div>
-                <button class="btn primary full" style="margin-top:12px" @onclick="Game.LeaveShop">Продолжить путь ➡️</button>
+                <button class="btn primary full" style="margin-top:12px" @onclick="() => RunAsync(Game.LeaveShop)">Продолжить путь ➡️</button>
             </div>
         }
         else if (Game.Screen == GameScreen.Event && Game.CurrentEvent is not null)
         {
+            <div class="mini-banner">
+                @((MarkupString)RegionArt.GetSceneSvg(Game.Stage))
+                <div class="mini-banner-label">@Game.CurrentEvent.Icon @Game.CurrentEvent.Title</div>
+            </div>
             <div class="card">
-                <h2>@Game.CurrentEvent.Icon @Game.CurrentEvent.Title</h2>
                 <p class="desc">@Game.CurrentEvent.Description</p>
                 @if (Game.EventOutcome is null)
                 {
                     <div class="stack">
                         @foreach (var opt in Game.CurrentEvent.Options)
                         {
-                            <button class="btn full" @onclick="() => Game.ResolveEventOption(opt)">@opt.Text</button>
+                            <button class="btn full" @onclick="() => RunAsync(() => Game.ResolveEventOption(opt))">@opt.Text</button>
                         }
                     </div>
                 }
                 else
                 {
                     <div class="outcome">@Game.EventOutcome</div>
-                    <button class="btn primary full" @onclick="Game.FinishEvent">Идти дальше ➡️</button>
+                    <button class="btn primary full" @onclick="() => RunAsync(Game.FinishEvent)">Идти дальше ➡️</button>
                 }
             </div>
         }
         else if (Game.Screen == GameScreen.Victory)
         {
-            <div class="card center hero">
-                <div class="big-icon">🏆</div>
-                <h1>ВЕРШИНА ПОКОРЕНА!</h1>
-                <p class="desc">Ты прошёл весь Дагестан и одолел Древнего Нарта Шалбуздага. Горы помнят твоё имя!</p>
-                <button class="btn primary full" @onclick="Game.StartNewRun">Новый поход</button>
+            <div class="title-card">
+                <div class="title-scene">
+                    @((MarkupString)RegionArt.GetSceneSvg(10))
+                    <div class="title-overlay">
+                        <div class="crest">🏆</div>
+                        <h1>ВЕРШИНА ПОКОРЕНА!</h1>
+                    </div>
+                </div>
+                <div class="title-body">
+                    <p class="desc">Ты прошёл весь Дагестан и одолел Древнего Нарта Шалбуздага. Горы помнят твоё имя!</p>
+                    <button class="btn primary full" @onclick="() => RunAsync(Game.StartNewRun)">Новый поход</button>
+                </div>
             </div>
         }
         else if (Game.Screen == GameScreen.GameOver)
@@ -219,8 +332,8 @@
             <div class="card center hero">
                 <div class="big-icon">💀</div>
                 <h1>ПУТЬ ПРЕРВАН</h1>
-                <p class="desc">Ты пал на этапе @Game.Stage (@Game.RegionName). Горы суровы, но каждый поход делает тебя мудрее.</p>
-                <button class="btn primary full" @onclick="Game.StartNewRun">Попробовать снова</button>
+                <p class="desc">Ты пал на этапе @Game.Stage (@Game.RegionName). Горы суровы, но каждый поход делает тебя сильнее.</p>
+                <button class="btn primary full" @onclick="() => RunAsync(Game.StartNewRun)">Попробовать снова</button>
             </div>
         }
     }
@@ -228,4 +341,178 @@
 
 @code {
     private GameEngine Game { get; } = new();
+
+    private bool _muted;
+    private bool _busy;
+    private string _shellAnim = "";
+    private string _enemyAnim = "";
+    private string _playerStatusAnim = "";
+    private string _fxOverlay = "";
+    private int _fxKey;
+
+    private readonly List<FloatingPopup> _popups = new();
+
+    private sealed class FloatingPopup
+    {
+        public Guid Id { get; } = Guid.NewGuid();
+        public string Text { get; init; } = "";
+        public string CssClass { get; init; } = "";
+        public EffectTarget Target { get; init; }
+    }
+
+    private async Task ToggleMuteAsync()
+    {
+        try
+        {
+            _muted = await JS.InvokeAsync<bool>("tropaAudio.toggleMute");
+        }
+        catch { }
+    }
+
+    private async Task PlaySoundAsync(string sound)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("tropaAudio.play", sound);
+        }
+        catch { }
+    }
+
+    private async Task RunAsync(Action action)
+    {
+        if (_busy) return;
+        _busy = true;
+
+        action();
+        var effects = Game.ConsumeEffects();
+        StateHasChanged();
+
+        for (int i = 0; i < effects.Count; i++)
+        {
+            if (i > 0) await Task.Delay(130);
+            await TriggerEffectAsync(effects[i]);
+        }
+
+        _busy = false;
+        StateHasChanged();
+    }
+
+    private async Task TriggerEffectAsync(GameEffect fx)
+    {
+        // Сбрасываем классы на кадр, чтобы CSS-анимации перезапускались при быстрых ударах
+        _enemyAnim = "";
+        _shellAnim = "";
+        _playerStatusAnim = "";
+        _fxOverlay = "";
+        StateHasChanged();
+        await Task.Delay(16);
+
+        string popupClass = "pop-normal";
+
+        switch (fx.Type)
+        {
+            case EffectType.Click:
+                await PlaySoundAsync("click");
+                break;
+
+            case EffectType.Slash:
+                await PlaySoundAsync("slash");
+                _enemyAnim = "anim-hit";
+                _fxOverlay = "fx-slash";
+                _fxKey++;
+                popupClass = "pop-dmg";
+                break;
+
+            case EffectType.CritSlash:
+                await PlaySoundAsync("crit");
+                _enemyAnim = "anim-heavy-hit";
+                _shellAnim = "anim-shake-light";
+                _fxOverlay = "fx-crit";
+                _fxKey++;
+                popupClass = "pop-crit";
+                break;
+
+            case EffectType.Slam:
+                await PlaySoundAsync("slam");
+                _enemyAnim = "anim-heavy-hit";
+                _shellAnim = "anim-shake";
+                _fxOverlay = "fx-slam";
+                _fxKey++;
+                popupClass = "pop-crit";
+                break;
+
+            case EffectType.Block:
+                await PlaySoundAsync("block");
+                _playerStatusAnim = "anim-shield";
+                if (fx.PopupText?.Contains("ОТБИТО") == true) _enemyAnim = "anim-lunge";
+                popupClass = "pop-block";
+                break;
+
+            case EffectType.PlayerDamage:
+                await PlaySoundAsync("playerHit");
+                _enemyAnim = "anim-lunge";
+                _shellAnim = "anim-shake";
+                _playerStatusAnim = "anim-hurt";
+                popupClass = "pop-dmg";
+                break;
+
+            case EffectType.EnemyDefend:
+                await PlaySoundAsync("block");
+                popupClass = "pop-block";
+                break;
+
+            case EffectType.EnemyBuff:
+                await PlaySoundAsync("buff");
+                _enemyAnim = "anim-lunge";
+                popupClass = "pop-crit";
+                break;
+
+            case EffectType.Heal:
+                await PlaySoundAsync("heal");
+                _playerStatusAnim = "anim-heal";
+                popupClass = "pop-heal";
+                break;
+
+            case EffectType.Buff:
+                await PlaySoundAsync("buff");
+                _playerStatusAnim = "anim-heal";
+                popupClass = "pop-gold";
+                break;
+
+            case EffectType.Coin:
+                await PlaySoundAsync("coin");
+                break;
+
+            case EffectType.Victory:
+                await PlaySoundAsync("victory");
+                break;
+
+            case EffectType.GameOver:
+                await PlaySoundAsync("gameover");
+                _shellAnim = "anim-shake";
+                break;
+        }
+
+        if (!string.IsNullOrEmpty(fx.PopupText) && fx.Target != EffectTarget.None)
+        {
+            var pop = new FloatingPopup { Text = fx.PopupText, CssClass = popupClass, Target = fx.Target };
+            _popups.Add(pop);
+            _ = RemovePopupLaterAsync(pop);
+        }
+
+        StateHasChanged();
+        await Task.Delay(260);
+        _enemyAnim = "";
+        _shellAnim = "";
+        _playerStatusAnim = "";
+        _fxOverlay = "";
+        StateHasChanged();
+    }
+
+    private async Task RemovePopupLaterAsync(FloatingPopup pop)
+    {
+        await Task.Delay(850);
+        _popups.Remove(pop);
+        StateHasChanged();
+    }
 }
