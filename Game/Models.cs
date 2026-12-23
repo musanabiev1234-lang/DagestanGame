@@ -29,6 +29,37 @@ public enum EnemyIntentType
     Buff
 }
 
+public enum EffectType
+{
+    Click,
+    Slash,
+    CritSlash,
+    Slam,
+    Block,
+    PlayerDamage,
+    EnemyDefend,
+    EnemyBuff,
+    Heal,
+    Buff,
+    Coin,
+    Victory,
+    GameOver
+}
+
+public enum EffectTarget
+{
+    None,
+    Enemy,
+    Player
+}
+
+public class GameEffect
+{
+    public EffectType Type { get; set; }
+    public EffectTarget Target { get; set; } = EffectTarget.None;
+    public string? PopupText { get; set; }
+}
+
 public class Skill
 {
     public string Id { get; set; } = "";
