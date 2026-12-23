@@ -17,6 +17,9 @@ public class GameEngine
     public int KhinkalCount { get; private set; } = 1;
     public int TeaCount { get; private set; } = 1;
 
+    public bool CombatWon { get; private set; }
+    public string VictorySummary { get; private set; } = "";
+
     public List<Skill> Skills { get; private set; } = new();
     public List<Relic> Relics { get; private set; } = new();
     public Enemy? CurrentEnemy { get; private set; }
@@ -26,8 +29,38 @@ public class GameEngine
     public List<ShopItem> ShopItems { get; private set; } = new();
     public List<string> Log { get; private set; } = new();
 
+    private readonly List<GameEffect> _pendingEffects = new();
+
     public string RegionName => GameData.GetRegionName(Stage);
     public bool HasRelic(string id) => Relics.Any(r => r.Id == id);
+    public int TotalAttackBonus => AttackBonus + (HasRelic("kubachi_blade") ? 3 : 0);
+
+    public List<GameEffect> ConsumeEffects()
+    {
+        var copy = new List<GameEffect>(_pendingEffects);
+        _pendingEffects.Clear();
+        return copy;
+    }
+
+    private void Emit(EffectType type, EffectTarget target = EffectTarget.None, string? popup = null)
+    {
+        _pendingEffects.Add(new GameEffect { Type = type, Target = target, PopupText = popup });
+    }
+
+    public string GetSkillDescription(Skill skill)
+    {
+        int atk = TotalAttackBonus;
+        int def = DefenseBonus;
+        return skill.Id switch
+        {
+            "dagger" => $"Наносит {8 + atk} урона",
+            "burka" => $"Даёт {8 + def} защиты на ход",
+            "wrestle" => $"{11 + atk} урона и оглушение (КД: {skill.Cooldown})",
+            "rush" => $"Два удара по {6 + atk} урона",
+            "spirit" => $"Лечит 6 HP и +{5 + def} защиты",
+            _ => skill.Description
+        };
+    }
 
     public void StartNewRun()
     {
@@ -42,12 +75,15 @@ public class GameEngine
         DefenseBonus = 0;
         KhinkalCount = 1;
         TeaCount = 1;
+        CombatWon = false;
+        VictorySummary = "";
         Skills = GameData.CreateStarterSkills();
         Relics.Clear();
         Log.Clear();
         CurrentEnemy = null;
         EventOutcome = null;
 
+        Emit(EffectType.Buff);
         AddLog("Твой путь начинается у древних стен Дербента.");
         GeneratePathOptions();
         Screen = GameScreen.MapChoice;
@@ -102,14 +138,13 @@ public class GameEngine
             }
         };
 
-        // Берём 2 случайных дополнительных пути
-        var picked = extras.OrderBy(_ => Random.Shared.Next()).Take(2);
-        PathOptions.AddRange(picked);
+        PathOptions.AddRange(extras.OrderBy(_ => Random.Shared.Next()).Take(2));
     }
 
     public void ChoosePath(PathOption option)
     {
         Log.Clear();
+        Emit(EffectType.Click);
         switch (option.Type)
         {
             case NodeType.Combat:
@@ -134,6 +169,8 @@ public class GameEngine
 
     private void StartCombat(bool isBoss)
     {
+        CombatWon = false;
+        VictorySummary = "";
         CurrentEnemy = GameData.CreateEnemy(Stage, isBoss);
         foreach (var s in Skills) s.CurrentCooldown = 0;
 
@@ -179,45 +216,48 @@ public class GameEngine
 
     public void UseSkill(Skill skill)
     {
-        if (Screen != GameScreen.Combat || CurrentEnemy is null) return;
+        if (Screen != GameScreen.Combat || CurrentEnemy is null || CombatWon) return;
         if (Energy < skill.Cost || skill.CurrentCooldown > 0) return;
 
         Energy -= skill.Cost;
         skill.CurrentCooldown = skill.Cooldown;
 
-        int bonusAtk = AttackBonus + (HasRelic("kubachi_blade") ? 3 : 0);
+        int bonusAtk = TotalAttackBonus;
 
         switch (skill.Id)
         {
             case "dagger":
-                DealDamageToEnemy(8 + bonusAtk, "Кинжальный выпад");
+                DealDamageToEnemy(8 + bonusAtk, "Кинжальный выпад", isSlam: false);
                 break;
 
             case "burka":
                 int blk = 8 + DefenseBonus;
                 PlayerBlock += blk;
+                Emit(EffectType.Block, EffectTarget.Player, $"+{blk} 🛡️");
                 AddLog($"Ты укрылся буркой: +{blk} защиты.");
                 break;
 
             case "wrestle":
-                DealDamageToEnemy(11 + bonusAtk, "Бросок вольной борьбы");
+                DealDamageToEnemy(11 + bonusAtk, "Бросок борьбы", isSlam: true);
                 if (CurrentEnemy.Hp > 0)
                 {
                     CurrentEnemy.Stunned = true;
+                    Emit(EffectType.Slam, EffectTarget.Enemy, "💫 ОГЛУШЁН");
                     AddLog($"💫 {CurrentEnemy.Name} оглушён и пропустит следующий ход!");
                 }
                 break;
 
             case "rush":
-                DealDamageToEnemy(6 + bonusAtk, "Горный натиск (удар 1)");
+                DealDamageToEnemy(6 + bonusAtk, "Горный натиск (1)", isSlam: false);
                 if (CurrentEnemy.Hp > 0)
-                    DealDamageToEnemy(6 + bonusAtk, "Горный натиск (удар 2)");
+                    DealDamageToEnemy(6 + bonusAtk, "Горный натиск (2)", isSlam: false);
                 break;
 
             case "spirit":
                 HealPlayer(6);
                 int spBlock = 5 + DefenseBonus;
                 PlayerBlock += spBlock;
+                Emit(EffectType.Heal, EffectTarget.Player, $"+6 ❤️ +{spBlock} 🛡️");
                 AddLog($"Дух предков: +6 HP и +{spBlock} защиты.");
                 break;
         }
@@ -228,7 +268,7 @@ public class GameEngine
         }
     }
 
-    private void DealDamageToEnemy(int rawDamage, string source)
+    private void DealDamageToEnemy(int rawDamage, string source, bool isSlam)
     {
         if (CurrentEnemy is null) return;
 
@@ -240,8 +280,12 @@ public class GameEngine
         int hpDmg = dmg - absorbed;
         CurrentEnemy.Hp = Math.Max(0, CurrentEnemy.Hp - hpDmg);
 
+        var fxType = isCrit ? EffectType.CritSlash : (isSlam ? EffectType.Slam : EffectType.Slash);
+        string popup = isCrit ? $"💥 -{hpDmg} КРИТ!" : (hpDmg > 0 ? $"-{hpDmg}" : "БЛОК");
+        Emit(fxType, EffectTarget.Enemy, popup);
+
         string critText = isCrit ? " 💥КРИТ!" : "";
-        AddLog($"{source}: -{hpDmg} HP врагу{critText}" + (absorbed > 0 ? $" (заблокировано {absorbed})" : ""));
+        AddLog($"{source}: -{hpDmg} HP врагу{critText}" + (absorbed > 0 ? $" (блок {absorbed})" : ""));
     }
 
     public void UseKhinkal()
@@ -249,26 +293,29 @@ public class GameEngine
         if (KhinkalCount <= 0 || PlayerHp >= PlayerMaxHp) return;
         KhinkalCount--;
         HealPlayer(25);
+        Emit(EffectType.Heal, EffectTarget.Player, "+25 ❤️");
         AddLog("🍲 Горячий хинкал восстановил 25 HP!");
     }
 
     public void UseTea()
     {
-        if (TeaCount <= 0 || Screen != GameScreen.Combat) return;
+        if (TeaCount <= 0 || Screen != GameScreen.Combat || CombatWon) return;
         TeaCount--;
         Energy += 2;
+        Emit(EffectType.Buff, EffectTarget.Player, "+2 ⚡");
         AddLog("🍵 Чай с чабрецом дал +2 выносливости!");
     }
 
     public void EndTurn()
     {
-        if (Screen != GameScreen.Combat || CurrentEnemy is null) return;
+        if (Screen != GameScreen.Combat || CurrentEnemy is null || CombatWon) return;
 
         CurrentEnemy.Block = 0;
 
         if (CurrentEnemy.Stunned)
         {
             CurrentEnemy.Stunned = false;
+            Emit(EffectType.Click, EffectTarget.Enemy, "Очухался");
             AddLog($"💫 {CurrentEnemy.Name} приходит в себя после броска и пропускает ход.");
         }
         else
@@ -281,10 +328,12 @@ public class GameEngine
                     break;
                 case EnemyIntentType.Defend:
                     CurrentEnemy.Block += CurrentEnemy.IntentValue;
+                    Emit(EffectType.EnemyDefend, EffectTarget.Enemy, $"+{CurrentEnemy.IntentValue} 🛡️");
                     AddLog($"🛡️ {CurrentEnemy.Name} укрепляет защиту (+{CurrentEnemy.IntentValue}).");
                     break;
                 case EnemyIntentType.Buff:
                     CurrentEnemy.BonusDamage += CurrentEnemy.IntentValue;
+                    Emit(EffectType.EnemyBuff, EffectTarget.Enemy, $"+{CurrentEnemy.IntentValue} ⚔️");
                     AddLog($"💪 {CurrentEnemy.Name} впадает в ярость (+{CurrentEnemy.IntentValue} к атаке)!");
                     break;
             }
@@ -292,11 +341,11 @@ public class GameEngine
 
         if (PlayerHp <= 0)
         {
+            Emit(EffectType.GameOver);
             Screen = GameScreen.GameOver;
             return;
         }
 
-        // Новый ход игрока
         PlayerBlock = HasRelic("tabasaran_amulet") ? 4 : 0;
         Energy = MaxEnergy;
         foreach (var s in Skills)
@@ -314,6 +363,11 @@ public class GameEngine
         int hpDmg = dmg - absorbed;
         PlayerHp = Math.Max(0, PlayerHp - hpDmg);
 
+        if (hpDmg > 0)
+            Emit(EffectType.PlayerDamage, EffectTarget.Player, $"-{hpDmg} ❤️");
+        else
+            Emit(EffectType.Block, EffectTarget.Player, "ОТБИТО 🛡️");
+
         AddLog($"💥 Враг бьёт на {dmg}: потеряно {hpDmg} HP" + (absorbed > 0 ? $" (бурка сняла {absorbed})" : ""));
     }
 
@@ -321,20 +375,33 @@ public class GameEngine
     {
         if (CurrentEnemy is null) return;
 
+        CombatWon = true;
         int rewardSilver = CurrentEnemy.IsBoss ? 45 : 18 + Stage * 2;
         Silver += rewardSilver;
-        AddLog($"🏆 Победа над {CurrentEnemy.Name}! Получено +{rewardSilver} серебра.");
+        var summaryParts = new List<string> { $"+{rewardSilver} серебра" };
 
         if (HasRelic("balkhar_jug"))
         {
             HealPlayer(6);
-            AddLog("🏺 Балхарский кувшин восстановил 6 HP.");
+            summaryParts.Add("+6 HP (Балхарский кувшин)");
         }
 
         if (CurrentEnemy.IsBoss || Random.Shared.Next(100) < 35)
         {
-            GrantRandomRelic();
+            string relicMsg = GrantRandomRelic();
+            summaryParts.Add(relicMsg);
         }
+
+        VictorySummary = string.Join(" • ", summaryParts);
+        AddLog($"🏆 Победа над {CurrentEnemy.Name}! {VictorySummary}");
+        Emit(EffectType.Victory);
+    }
+
+    public void ClaimCombatReward()
+    {
+        if (!CombatWon) return;
+        Emit(EffectType.Coin);
+        CombatWon = false;
 
         if (Stage >= MaxStage)
         {
@@ -349,6 +416,7 @@ public class GameEngine
     {
         int heal = (int)(PlayerMaxHp * 0.4);
         HealPlayer(heal);
+        Emit(EffectType.Heal);
         AddLog($"🏕️ Отдых у очага восстановил {heal} HP.");
         AdvanceStage();
     }
@@ -356,6 +424,7 @@ public class GameEngine
     public void CampSharpen()
     {
         AttackBonus += 2;
+        Emit(EffectType.Buff);
         AddLog("🔥 Клинок заточен: +2 ко всем атакам навсегда!");
         AdvanceStage();
     }
@@ -364,6 +433,7 @@ public class GameEngine
     {
         TeaCount++;
         KhinkalCount++;
+        Emit(EffectType.Coin);
         AddLog("🍵 Хозяева собрали в дорогу хинкал и травяной чай.");
         AdvanceStage();
     }
@@ -387,6 +457,7 @@ public class GameEngine
 
         Silver -= item.Price;
         item.Sold = true;
+        Emit(EffectType.Coin);
 
         switch (item.Id)
         {
@@ -398,13 +469,18 @@ public class GameEngine
         }
     }
 
-    public void LeaveShop() => AdvanceStage();
+    public void LeaveShop()
+    {
+        Emit(EffectType.Click);
+        AdvanceStage();
+    }
 
     public void ResolveEventOption(EventOption option)
     {
         if (option.SilverDelta < 0 && Silver < Math.Abs(option.SilverDelta))
         {
             EventOutcome = "Недостаточно серебра для этой сделки.";
+            Emit(EffectType.Click);
             return;
         }
 
@@ -412,8 +488,20 @@ public class GameEngine
         PlayerMaxHp += option.MaxHpDelta;
         AttackBonus += option.AttackDelta;
 
-        if (option.HpDelta > 0) HealPlayer(option.HpDelta);
-        else if (option.HpDelta < 0) PlayerHp = Math.Max(1, PlayerHp + option.HpDelta);
+        if (option.HpDelta > 0)
+        {
+            HealPlayer(option.HpDelta);
+            Emit(EffectType.Heal);
+        }
+        else if (option.HpDelta < 0)
+        {
+            PlayerHp = Math.Max(1, PlayerHp + option.HpDelta);
+            Emit(EffectType.PlayerDamage);
+        }
+        else
+        {
+            Emit(EffectType.Coin);
+        }
 
         if (option.GiveKhinkal) KhinkalCount++;
         if (option.GiveTea) TeaCount++;
@@ -427,7 +515,11 @@ public class GameEngine
         }
     }
 
-    public void FinishEvent() => AdvanceStage();
+    public void FinishEvent()
+    {
+        Emit(EffectType.Click);
+        AdvanceStage();
+    }
 
     private void AdvanceStage()
     {
@@ -444,7 +536,7 @@ public class GameEngine
         if (pool.Count == 0)
         {
             Silver += 25;
-            string msg = "Все реликвии уже собраны! Вместо этого найдено +25 серебра.";
+            string msg = "Все реликвии собраны (+25 серебра)";
             AddLog(msg);
             return msg;
         }
@@ -458,8 +550,8 @@ public class GameEngine
             PlayerHp += 15;
         }
 
-        string text = $"✨ Получена реликвия: {relic.Icon} {relic.Name} ({relic.Description})!";
-        AddLog(text);
+        string text = $"✨ {relic.Icon} {relic.Name}";
+        AddLog($"Получена реликвия: {relic.Icon} {relic.Name} ({relic.Description})!");
         return text;
     }
 
@@ -471,6 +563,6 @@ public class GameEngine
     private void AddLog(string message)
     {
         Log.Insert(0, message);
-        if (Log.Count > 5) Log.RemoveAt(Log.Count - 1);
+        if (Log.Count > 4) Log.RemoveAt(Log.Count - 1);
     }
 }
